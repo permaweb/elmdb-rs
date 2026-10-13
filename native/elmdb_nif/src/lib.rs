@@ -698,10 +698,8 @@ fn env_open<'a>(env: Env<'a>, path: Term<'a>, options: Vec<Term<'a>>) -> NifResu
     let has_options = !options.is_empty();
     let parsed_options = parse_env_options(options)?;
 
-    if let Some(existing_env) = {
-        let environments = ENVIRONMENTS.lock().unwrap();
-        environments.get(path_str).cloned()
-    } {
+    let mut environments = ENVIRONMENTS.lock().unwrap();
+    if let Some(existing_env) = environments.get(path_str).cloned() {
         if !Path::new(path_str).exists() {
             if let Some(db_handle) = {
                 let databases = DATABASES.lock().unwrap();
@@ -765,10 +763,7 @@ fn env_open<'a>(env: Env<'a>, path: Term<'a>, options: Vec<Term<'a>>) -> NifResu
     };
     let resource = ResourceArc::new(lmdb_env);
 
-    {
-        let mut environments = ENVIRONMENTS.lock().unwrap();
-        environments.insert(path_str.to_string(), resource.clone());
-    }
+    environments.insert(path_str.to_string(), resource.clone());
 
     Ok((atoms::ok(), resource).encode(env))
 }
@@ -872,10 +867,8 @@ fn db_open<'a>(
     };
 
     let db_key = env_handle.path.clone();
-    if let Some(existing_db) = {
-        let databases = DATABASES.lock().map_err(|_| Error::BadArg)?;
-        databases.get(&db_key).cloned()
-    } {
+    let mut databases = DATABASES.lock().map_err(|_| Error::BadArg)?;
+    if let Some(existing_db) = databases.get(&db_key).cloned() {
         if parsed_options.create {
             if let Err(error_msg) = existing_db.set_create_if_missing(true) {
                 return Ok((atoms::error(), atoms::database_error(), error_msg).encode(env));
@@ -946,16 +939,10 @@ fn db_open<'a>(
         *wh = Some(handle);
     }
 
-    {
-        let mut databases = DATABASES.lock().map_err(|_| Error::BadArg)?;
-        databases.insert(db_key, resource.clone());
-    }
+    databases.insert(db_key, resource.clone());
 
     if let Err(error_msg) = resource.validate_database() {
-        {
-            let mut databases = DATABASES.lock().map_err(|_| Error::BadArg)?;
-            databases.remove(&env_handle.path);
-        }
+        databases.remove(&env_handle.path);
         {
             let mut ref_count = env_handle.ref_count.lock().map_err(|_| Error::BadArg)?;
             if *ref_count > 0 {

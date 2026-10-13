@@ -257,6 +257,59 @@ batch_operations_test_() ->
 %%% Singleton/Reopen Tests
 %%%===================================================================
 
+concurrent_first_open_test_() ->
+    {timeout, 30, fun() ->
+        lists:foreach(fun(Mode) ->
+            [concurrent_first_open(Mode) || _ <- lists:seq(1, 20)]
+        end, [env, db])
+    end}.
+
+concurrent_first_open(Mode) ->
+    Dir = test_dir(),
+    ok = filelib:ensure_dir(Dir ++ "/"),
+    Options = [{map_size, 10485760}, {batch_size, 5000}],
+    Shared = case Mode of
+        env -> undefined;
+        db -> {ok, E} = elmdb:env_open(Dir, Options), E
+    end,
+    Parent = self(),
+    Workers = [spawn_opt(fun() ->
+        Parent ! {ready, self()},
+        receive go -> ok end,
+        Result = try
+            Env = case Shared of
+                undefined -> {ok, Opened} = elmdb:env_open(Dir, Options), Opened;
+                _ -> Shared
+            end,
+            {ok, DB} = elmdb:db_open(Env, [create]),
+            {ok, Env, DB}
+        catch Class:Reason -> {Class, Reason}
+        end,
+        Parent ! {opened, self(), Result}
+    end, [monitor, {scheduler, 1 + (I - 1) rem erlang:system_info(schedulers_online)}])
+        || I <- lists:seq(1, 32)],
+    [receive {ready, P} -> ok end || {P, _} <- Workers],
+    [P ! go || {P, _} <- Workers],
+    Results = [receive {opened, P, Result} ->
+        receive {'DOWN', Ref, process, P, normal} -> Result end
+    end || {P, Ref} <- Workers],
+    Envs = lists:usort([Env || {ok, Env, _} <- Results]),
+    DBs = lists:usort([DB || {ok, _, DB} <- Results]),
+    try
+        ?assertEqual(32, length([ok || {ok, _, _} <- Results])),
+        ?assertEqual(1, length(Envs)),
+        ?assertEqual(1, length(DBs)),
+        [DB] = DBs,
+        ok = elmdb:put(DB, <<"singleton/key">>, <<"value">>),
+        ok = elmdb:flush(DB),
+        ok = elmdb:env_close(hd(Envs)),
+        ?assertEqual({ok, <<"value">>}, elmdb:get(DB, <<"singleton/key">>))
+    after
+        [elmdb:db_close(DB) || DB <- DBs],
+        [elmdb:env_close(Env) || Env <- Envs],
+        file:del_dir_r(Dir)
+    end.
+
 singleton_reopen_test_() ->
     [
      ?_test(begin
