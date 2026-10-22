@@ -825,7 +825,7 @@ fn env_open<'a>(env: Env<'a>, path: Term<'a>, options: Vec<Term<'a>>) -> NifResu
     Ok((atoms::ok(), resource).encode(env))
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn env_sync<'a>(env: Env<'a>, env_handle: ResourceArc<LmdbEnv>) -> NifResult<Term<'a>> {
     let (live_env, _) = match env_handle.ensure_open() {
         Ok(data) => data,
@@ -843,7 +843,7 @@ fn env_sync<'a>(env: Env<'a>, env_handle: ResourceArc<LmdbEnv>) -> NifResult<Ter
     }
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn env_close<'a>(env: Env<'a>, env_handle: ResourceArc<LmdbEnv>) -> NifResult<Term<'a>> {
     if let Some(db_handle) = {
         let databases = DATABASES.lock().unwrap();
@@ -859,7 +859,7 @@ fn env_close<'a>(env: Env<'a>, env_handle: ResourceArc<LmdbEnv>) -> NifResult<Te
     Ok(atoms::ok().encode(env))
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn env_close_by_name<'a>(env: Env<'a>, path: Term<'a>) -> NifResult<Term<'a>> {
     let path_string = if let Ok(binary) = path.decode::<Binary>() {
         std::str::from_utf8(&binary).map_err(|_| Error::BadArg)?.to_string()
@@ -898,7 +898,7 @@ fn env_close_by_name<'a>(env: Env<'a>, path: Term<'a>) -> NifResult<Term<'a>> {
 /// Database Operations
 ///===================================================================
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn db_close<'a>(env: Env<'a>, db_handle: ResourceArc<LmdbDatabase>) -> NifResult<Term<'a>> {
     match soft_close_db(&db_handle) {
         Ok(()) => Ok(atoms::ok().encode(env)),
@@ -1883,7 +1883,7 @@ fn prefix_successor(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn read_prefix_rows<'a>(
     env: Env<'a>,
     db_handle: ResourceArc<LmdbDatabase>,
