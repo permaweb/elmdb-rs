@@ -35,6 +35,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::sync::mpsc::{self, Sender, Receiver};
 use std::thread::{self, JoinHandle};
 use arc_swap::ArcSwap;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::slice;
 use scc::HashMap as SccHashMap;
@@ -238,6 +239,8 @@ struct EnvState {
     env: Option<Arc<Environment>>,
     close_requested: bool,
     generation: u64,
+    /// Device and inode of the directory at the path when `env` was opened
+    dir: Option<(u64, u64)>,
 }
 
 // Global registry of open environments
@@ -332,6 +335,12 @@ fn build_environment(path: &str, options: &EnvOptions) -> Result<Environment, lm
     env_builder.open(Path::new(path))
 }
 
+/// Return the device and inode of the directory at `path`, or `None` if
+/// there is none.
+fn dir_id(path: &str) -> Option<(u64, u64)> {
+    std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+}
+
 impl LmdbEnv {
     fn set_options(&self, options: EnvOptions) -> Result<(), String> {
         let mut stored = self
@@ -391,13 +400,51 @@ impl LmdbEnv {
             .map_err(|_| "Failed to read environment options".to_string())?
             .clone();
 
+        let dir = dir_id(&self.path);
         let reopened = build_environment(&self.path, &options)
             .map_err(|e| format!("Failed to open environment: {:?}", e))?;
         let reopened = Arc::new(reopened);
         state.env = Some(reopened.clone());
         state.close_requested = false;
         state.generation += 1;
+        state.dir = dir;
         Ok((reopened, state.generation))
+    }
+
+    /// Open the environment again on its path if the directory at the path
+    /// is not the one it opened, as after a mount over the path. If the path
+    /// has no directory, as after a mount over a directory above it, make it
+    /// first. An operation that uses the old environment keeps it open until
+    /// it ends.
+    fn reopen_if_replaced(&self) -> Result<(), String> {
+        let dir = dir_id(&self.path);
+        {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| "Failed to read environment state".to_string())?;
+            if state.env.is_none() || state.dir == dir {
+                return Ok(());
+            }
+        }
+        if dir.is_none() {
+            std::fs::create_dir_all(&self.path)
+                .map_err(|e| format!("Failed to create directory: {}", e))?;
+        }
+        {
+            let mut state = self
+                .state
+                .write()
+                .map_err(|_| "Failed to write environment state".to_string())?;
+            if state.env.is_none() || state.dir == dir {
+                return Ok(());
+            }
+            state.env = None;
+            state.close_requested = false;
+            state.generation += 1;
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        self.ensure_open().map(|_| ())
     }
 
     fn request_close(&self) -> Result<(), String> {
@@ -434,6 +481,14 @@ fn do_flush(db: &LmdbDatabase) -> Result<(), String> {
     db.draining.store(Arc::new(Some(old_map.clone())));
     db.active.store(new_map);
     let _ = db.op_count.swap(0, Ordering::AcqRel);
+
+    // If the directory at the path was replaced, as by a mount over it, open
+    // the environment again on the path. Every write made after the
+    // replacement is in this batch or a later one, so it is committed there.
+    if let Err(e) = db.env.reopen_if_replaced() {
+        restore_failed_flush(db, old_map);
+        return Err(e);
+    }
 
     if old_map.is_empty() {
         db.draining.store(Arc::new(None));
@@ -722,6 +777,7 @@ fn env_open<'a>(env: Env<'a>, path: Term<'a>, options: Vec<Term<'a>>) -> NifResu
         return Ok((atoms::ok(), existing_env).encode(env));
     }
 
+    let dir = dir_id(path_str);
     let lmdb_env_result = build_environment(path_str, &parsed_options);
 
     let lmdb_environment = match lmdb_env_result {
@@ -757,6 +813,7 @@ fn env_open<'a>(env: Env<'a>, path: Term<'a>, options: Vec<Term<'a>>) -> NifResu
             env: Some(Arc::new(lmdb_environment)),
             close_requested: false,
             generation: 1,
+            dir,
         })),
         ref_count: Arc::new(Mutex::new(0)),
         generation: AtomicU64::new(1),

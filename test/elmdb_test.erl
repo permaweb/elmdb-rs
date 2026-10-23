@@ -1203,6 +1203,15 @@ env_close_cached_txn_test_() ->
                 {ok, Env2} = elmdb:env_open(Dir, [{map_size, 10485760}]),
                 {ok, DB2} = elmdb:db_open(Env2, [create]),
                 ?assertEqual({ok, <<"yes">>}, elmdb:get(DB2, <<"alive">>)),
+                % After a mount over the directory, a flush commits to the
+                % directory at the path.
+                ok = file:rename(Dir, Dir ++ "-hidden"),
+                ok = file:make_dir(Dir),
+                ok = elmdb:put(DB2, <<"mounted">>, <<"yes">>),
+                ok = elmdb:flush(DB2),
+                ok = elmdb:env_close(Env2),
+                ?assertEqual({ok, <<"yes">>}, elmdb:get(DB2, <<"mounted">>)),
+                file:del_dir_r(Dir ++ "-hidden"),
                 cleanup({Dir, Env2, DB2})
             end)
     ].
