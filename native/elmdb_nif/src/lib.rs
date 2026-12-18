@@ -496,7 +496,7 @@ fn restore_failed_flush(db: &LmdbDatabase, failed_map: Arc<OverlayMap>) {
 }
 
 fn drain_remaining_sync_waiters(rx: &Receiver<WorkerCommand>, fatal_error: Option<String>) {
-    while let Ok(cmd) = rx.try_recv() {
+    while let Ok(cmd) = rx.recv() {
         if let WorkerCommand::FlushSync(signal) = cmd {
             let err_msg = fatal_error.clone().unwrap_or_else(|| "Worker shut down".to_string());
             let (lock, cvar) = &*signal;
@@ -631,8 +631,6 @@ fn soft_close_db(db_handle: &ResourceArc<LmdbDatabase>) -> Result<(), String> {
         if let Some(sender) = tx.take() {
             let _ = sender.send(WorkerCommand::Shutdown);
         }
-    }
-    {
         let mut wh = db_handle
             .worker_handle
             .lock()
@@ -876,14 +874,14 @@ fn db_open<'a>(
         }
         existing_db.batch_size.store(batch_size, Ordering::Release);
         if existing_db.has_fatal_error.load(Ordering::Acquire) {
+            let (new_tx, new_handle) = spawn_worker(&existing_db);
+            if let Ok(mut tx) = existing_db.worker_tx.lock() {
+                let _ = tx.replace(new_tx);
+            }
             if let Ok(mut wh) = existing_db.worker_handle.lock() {
                 if let Some(handle) = wh.take() {
                     let _ = handle.join();
                 }
-            }
-            let (new_tx, new_handle) = spawn_worker(&existing_db);
-            if let Ok(mut tx) = existing_db.worker_tx.lock() {
-                let _ = tx.replace(new_tx);
             }
             if let Ok(mut wh) = existing_db.worker_handle.lock() {
                 *wh = Some(new_handle);
